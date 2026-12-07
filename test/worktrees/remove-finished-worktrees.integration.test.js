@@ -166,6 +166,38 @@ describe("removeFinishedWorktrees with real git", () => {
     assert.match(await git(movingPath, ["log", "-1", "--format=%s"]), /new work/u);
   });
 
+  it("previews with local tracking refs without updating or pruning them", async (testContext) => {
+    const trackedPath = await addWorktree("known-on-main", "with-commit");
+    await git(trackedPath, ["push", "origin", "HEAD:main"]);
+    const knownMain = (await git(mainPath, ["rev-parse", "origin/main"])).trim();
+    await git(mainPath, ["update-ref", "refs/remotes/origin/stale", knownMain]);
+    const unrefreshedPath = await addWorktree("remote-main-advanced", "with-commit");
+    await git(unrefreshedPath, ["push", "origin", "HEAD:main"]);
+    const remoteMain = (await git(unrefreshedPath, ["rev-parse", "HEAD"])).trim();
+    await git(mainPath, ["update-ref", "refs/remotes/origin/main", knownMain]);
+    testContext.after(async () => {
+      await git(mainPath, ["update-ref", "refs/remotes/origin/main", remoteMain]);
+    });
+
+    const result = await removeFinishedWorktrees({
+      repositoryPath: mainPath,
+      currentDirectory: fixtureFolder,
+      dryRun: true,
+      now: () => LATER_MS,
+      finishedSystem: { ...gitFinishedWorktreeSystem, listPullRequests: async () => [] },
+      ...createOutput(),
+    });
+
+    assert.equal((await git(mainPath, ["rev-parse", "origin/main"])).trim(), knownMain);
+    assert.equal((await git(mainPath, ["rev-parse", "--verify", "origin/stale"])).trim(), knownMain);
+    assert.equal(existsSync(trackedPath), true);
+    assert.ok(result.removal.removedPaths.includes(trackedPath));
+    assert.deepEqual(
+      result.kept.find((worktree) => worktree.path === unrefreshedPath),
+      { path: unrefreshedPath, reason: UNFINISHED_REASONS.WORK_NOT_INTEGRATED },
+    );
+  });
+
   it("keeps a worktree used within the grace period", async () => {
     const recentPath = await addWorktree("recent-push", "with-commit");
     await git(recentPath, ["push", "origin", "HEAD:main"]);

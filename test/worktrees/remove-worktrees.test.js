@@ -34,6 +34,7 @@ function createSystem(overrides = {}) {
     /** @param {string} worktreePath */
     hasUncommittedChanges: async (worktreePath) => worktreePath === DIRTY_PATH,
     hasInitializedSubmodules: async () => false,
+    findProtectedLocalPath: async () => undefined,
     /** @param {string} folderPath */
     removeFolder(folderPath) {
       removedFolders.push(folderPath);

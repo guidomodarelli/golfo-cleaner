@@ -11,7 +11,7 @@ import { LEFTOVER_ENTRY_NAMES, REFUSAL_REASONS } from "./constants.js";
 
 /**
  * @typedef {"not-a-worktree" | "main-worktree" | "locked" | "contains-current-directory" | "uncommitted-changes" |
- *   "status-unknown" | "missing-directory" | "contains-submodules"} RefusalReason
+ *   "status-unknown" | "missing-directory" | "contains-submodules" | "protected-local-path"} RefusalReason
  */
 
 /**
@@ -28,6 +28,8 @@ import { LEFTOVER_ENTRY_NAMES, REFUSAL_REASONS } from "./constants.js";
  * @property {WorktreeEntry[]} worktrees - Worktrees of the repository the folder belongs to.
  * @property {boolean | null} hasUncommittedChanges - Whether the worktree has changes git would lose (including
  * untracked files), or `null` when its status could not be read.
+ * @property {string | null} [protectedLocalPath] - First protected local path, omitted when none is known;
+ * `null` when the inspection was unavailable or failed.
  * @property {boolean | null} hasInitializedSubmodules - Whether the worktree has initialized submodules, whose local
  * branches and commits live only in its administrative directory, or `null` when that could not be read.
  * @property {string} currentDirectory - Working directory of the cleanup, which must survive it.
@@ -83,8 +85,9 @@ function holdsOnlyLeftovers(folderEntries, platform) {
  * Decides whether a worktree folder may be removed. Every guard errs on the side of keeping the folder: only an
  * unlocked, linked worktree of the repository, outside the current directory and without changes git would lose, is
  * removed. `force` lifts only the uncommitted-changes guards; a worktree with initialized submodules is always kept,
- * as git itself does, because removing it would delete commits that exist nowhere else. An unregistered folder that holds only what a failed
- * `git worktree remove` leaves behind (`node_modules`) is removed as a leftover, since nothing in it is lost.
+ * as git itself does, because removing it would delete commits that exist nowhere else. Local ignored paths are also
+ * protected. An unregistered folder that holds only what a failed `git worktree remove` leaves behind
+ * (`node_modules`) is removed as a rebuildable leftover.
  * @param {WorktreeRemovalInput} input - What is known about the folder.
  * @returns {WorktreeRemovalDecision} Whether to remove it, and why not otherwise.
  */
@@ -95,6 +98,7 @@ export function decideWorktreeRemoval({
   worktrees,
   hasUncommittedChanges,
   hasInitializedSubmodules,
+  protectedLocalPath,
   currentDirectory,
   force,
   platform,
@@ -117,6 +121,8 @@ export function decideWorktreeRemoval({
     return { action: "refuse", reason: REFUSAL_REASONS.STATUS_UNKNOWN };
   }
   if (!force && hasUncommittedChanges) return { action: "refuse", reason: REFUSAL_REASONS.UNCOMMITTED_CHANGES };
+  if (protectedLocalPath === null) return { action: "refuse", reason: REFUSAL_REASONS.STATUS_UNKNOWN };
+  if (protectedLocalPath) return { action: "refuse", reason: REFUSAL_REASONS.PROTECTED_LOCAL_PATH };
   const mainWorktree = worktrees.find((entry) => entry.isMain);
   if (!mainWorktree) return { action: "refuse", reason: REFUSAL_REASONS.NOT_A_WORKTREE };
   return { action: "remove", worktreePath: worktree.path, mainWorktreePath: mainWorktree.path };

@@ -25,6 +25,9 @@ export const DIRECTORY_REMOVAL_RETRY_DELAY_MS = 200;
  */
 export const LEFTOVER_ENTRY_NAMES = ["node_modules"];
 
+/** Prefixes of ignored, regenerable root directories and their contents. */
+export const REBUILDABLE_IGNORED_DIRECTORIES = ["node_modules/", ".next/"];
+
 /**
  * Variables that point git at a specific repository, index or work tree, as `git rev-parse --local-env-vars` lists
  * them. Inherited from a git hook or a git-aware wrapper, they would make git inspect another worktree than the one
@@ -62,6 +65,7 @@ export const WORKTREES_LOG_PREFIX = "[@golfo/cleaner:worktrees]";
  *   LOCKED: "locked",
  *   CONTAINS_CURRENT_DIRECTORY: "contains-current-directory",
  *   UNCOMMITTED_CHANGES: "uncommitted-changes",
+ *   PROTECTED_LOCAL_PATH: "protected-local-path",
  *   STATUS_UNKNOWN: "status-unknown",
  *   MISSING_DIRECTORY: "missing-directory",
  *   CONTAINS_SUBMODULES: "contains-submodules",
@@ -73,6 +77,7 @@ export const REFUSAL_REASONS = {
   LOCKED: "locked",
   CONTAINS_CURRENT_DIRECTORY: "contains-current-directory",
   UNCOMMITTED_CHANGES: "uncommitted-changes",
+  PROTECTED_LOCAL_PATH: "protected-local-path",
   STATUS_UNKNOWN: "status-unknown",
   MISSING_DIRECTORY: "missing-directory",
   CONTAINS_SUBMODULES: "contains-submodules",
