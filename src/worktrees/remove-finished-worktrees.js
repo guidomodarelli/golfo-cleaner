@@ -110,10 +110,10 @@ async function compareWithInspectedHead(finishedSystem, worktreePath, inspectedH
 /**
  * Closes the linked worktrees of a repository whose work has ended: the newest pull request of their branch was
  * merged or closed and holds all their commits, or their commits reached the remote default branch (a direct push).
- * It first fetches `origin` so the answer is current, and asks `gh` for pull requests; when either fails it warns and
- * decides with what it knows, which only keeps more worktrees. Right before the removal each finished worktree's HEAD
- * and reflog are read again, and one whose HEAD, branch or activity moved meanwhile is kept. The finished ones go
- * through the regular removal, so a
+ * Outside dry runs it first fetches `origin` so the answer is current. It asks `gh` for pull requests in both modes.
+ * When either fails, it warns and decides with what it knows. Right before removal each finished worktree's HEAD and
+ * reflog are read again, and one whose HEAD, branch or activity moved meanwhile is kept. The finished ones go through
+ * the regular removal, so a
  * worktree with uncommitted changes or the current directory is still kept. The branch and its commits stay. Never
  * throws.
  * @param {FinishedWorktreesOptions} [options] - Repository and how.
@@ -150,10 +150,14 @@ export async function removeFinishedWorktrees({
   const linkedWorktrees = worktrees.filter((worktree) => !worktree.isMain);
   if (!mainWorktree || linkedWorktrees.length === 0) return result;
 
-  try {
-    await finishedSystem.fetchRemote(mainWorktree.path);
-  } catch (error) {
-    warn(`${WORKTREES_LOG_PREFIX} fetchRemote failed in ${mainWorktree.path}: ${describeError(error)}. Deciding with the refs already fetched.`);
+  if (dryRun) {
+    log(`${WORKTREES_LOG_PREFIX} Dry run: checking integration against local remote-tracking refs without fetching.`);
+  } else {
+    try {
+      await finishedSystem.fetchRemote(mainWorktree.path);
+    } catch (error) {
+      warn(`${WORKTREES_LOG_PREFIX} fetchRemote failed in ${mainWorktree.path}: ${describeError(error)}. Deciding with the refs already fetched.`);
+    }
   }
   const defaultBranchRef = await finishedSystem.findDefaultBranchRef(mainWorktree.path);
   let pullRequestLookupFailed = false;

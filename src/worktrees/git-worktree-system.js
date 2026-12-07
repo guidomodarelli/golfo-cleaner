@@ -1,6 +1,6 @@
 /** @module worktrees/git-worktree-system Reads worktrees through git and removes their folders with `fs.rmSync`. */
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import process from "node:process";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +10,7 @@ import {
   GIT_COMMAND_MAX_BUFFER_BYTES,
   GIT_COMMAND_TIMEOUT_MS,
   LOCAL_GIT_ENVIRONMENT_VARIABLES,
+  REBUILDABLE_IGNORED_DIRECTORIES,
   SUBMODULES_FOLDER_NAME,
 } from "./constants.js";
 import { parseWorktreeList } from "./parse-worktree-list.js";
@@ -28,6 +29,8 @@ import { parseWorktreeList } from "./parse-worktree-list.js";
  * belongs to; throws when it is not inside a repository.
  * @property {(worktreePath: string) => Promise<boolean>} hasUncommittedChanges - Whether the worktree has changes git
  * would lose, untracked files included; throws when its status cannot be read.
+ * @property {(worktreePath: string, force: boolean) => Promise<string | undefined>} [findProtectedLocalPath] -
+ * First protected local path, or `undefined` when none exists. Removal requires this inspection.
  * @property {(worktreePath: string) => Promise<boolean>} hasInitializedSubmodules - Whether the worktree has
  * initialized submodules; throws when its administrative directory cannot be found.
  * @property {(folderPath: string) => void} removeFolder - Deletes a folder and everything in it; throws when it cannot.
@@ -44,6 +47,9 @@ const execFileAsync = promisify(execFile);
 function createIsolatedGitEnvironment() {
   const environment = { ...process.env };
   for (const variableName of LOCAL_GIT_ENVIRONMENT_VARIABLES) delete environment[variableName];
+  // Inspection should not refresh index metadata or write missing objects in a partial clone.
+  environment.GIT_OPTIONAL_LOCKS = "0";
+  environment.GIT_NO_LAZY_FETCH = "1";
   return environment;
 }
 
@@ -52,15 +58,26 @@ function createIsolatedGitEnvironment() {
  * @param {string} folderPath - Folder git runs in (`git -C`).
  * @param {string[]} gitArguments - Arguments after `-C <folder>`.
  * @param {number} [timeoutMs] - Upper bound for the command; network commands pass a longer one.
- * @returns {Promise<string>} Standard output.
+ * @returns {Promise<{stdout: string, stderr: string}>} Git output and diagnostics.
  */
-export async function runGit(folderPath, gitArguments, timeoutMs = GIT_COMMAND_TIMEOUT_MS) {
-  const { stdout } = await execFileAsync("git", ["-C", folderPath, ...gitArguments], {
+function executeGit(folderPath, gitArguments, timeoutMs = GIT_COMMAND_TIMEOUT_MS) {
+  return execFileAsync("git", ["-C", folderPath, ...gitArguments], {
     env: createIsolatedGitEnvironment(),
     maxBuffer: GIT_COMMAND_MAX_BUFFER_BYTES,
     timeout: timeoutMs,
     windowsHide: true,
   });
+}
+
+/**
+ * Reads the standard output of a Git command.
+ * @param {string} folderPath - Folder Git runs in.
+ * @param {string[]} gitArguments - Arguments after the working directory.
+ * @param {number} [timeoutMs] - Upper bound in milliseconds.
+ * @returns {Promise<string>} Standard output.
+ */
+export async function runGit(folderPath, gitArguments, timeoutMs) {
+  const { stdout } = await executeGit(folderPath, gitArguments, timeoutMs);
   return stdout;
 }
 
@@ -81,6 +98,49 @@ export async function listWorktreesWith(runGitCommand, folderPath) {
   }
 }
 
+/**
+ * Tests whether Git's relative path is inside a rebuildable root directory. A case variant counts only if the
+ * filesystem resolves it to the same directory, even when Git is configured to ignore case.
+ * @param {string} worktreePath - Root of the linked worktree.
+ * @param {string} relativePath - Path reported by Git, using forward slashes.
+ * @returns {boolean} Whether the path is safe to discard as an artifact.
+ */
+function isRebuildablePath(worktreePath, relativePath) {
+  const lowercasePath = relativePath.toLowerCase();
+  const directory = REBUILDABLE_IGNORED_DIRECTORIES.find((prefix) => lowercasePath.startsWith(prefix));
+  if (!directory) return false;
+  if (relativePath.startsWith(directory)) return true;
+
+  const standardPath = path.join(worktreePath, directory.slice(0, -1));
+  const reportedPath = path.join(worktreePath, relativePath.slice(0, directory.length - 1));
+  try {
+    return lstatSync(standardPath).isDirectory()
+      && realpathSync.native(standardPath) === realpathSync.native(reportedPath);
+  } catch {
+    // A spelling that cannot be confirmed as an alias remains protected.
+    return false;
+  }
+}
+
+/**
+ * Lists ignored paths, or untracked paths without collapsing ordinary directories. Without `--directory`, a trailing
+ * slash in the untracked list identifies a nested Git repository, whose contents Git does not inspect.
+ * @param {string} worktreePath - Root of the linked worktree.
+ * @param {boolean} ignored - Whether to list ignored paths instead of untracked paths.
+ * @returns {Promise<string[]>} Paths reported by Git.
+ * @throws {Error} When Git cannot reliably list the paths.
+ */
+async function listOtherPaths(worktreePath, ignored) {
+  const gitArguments = ["ls-files", "--others", "--exclude-standard", "-z"];
+  if (ignored) gitArguments.push("--ignored", "--directory");
+  const { stdout, stderr } = await executeGit(worktreePath, gitArguments);
+  // Git can warn that an exclude file is unreadable and still exit successfully with an incomplete list.
+  if (stderr.trim()) {
+    throw new Error("git ls-files could not reliably inspect local paths", { cause: stderr.trim() });
+  }
+  return stdout.split("\0").filter(Boolean);
+}
+
 /** @type {WorktreeSystem} */
 export const gitWorktreeSystem = {
   folderExists: (folderPath) => existsSync(folderPath),
@@ -99,6 +159,16 @@ export const gitWorktreeSystem = {
   async hasUncommittedChanges(worktreePath) {
     const statusOutput = await runGit(worktreePath, ["status", "--porcelain", "--untracked-files=all"]);
     return statusOutput.trim().length > 0;
+  },
+  async findProtectedLocalPath(worktreePath, force) {
+    const ignoredPaths = await listOtherPaths(worktreePath, true);
+    const protectedPath = ignoredPaths.find((relativePath) => !isRebuildablePath(worktreePath, relativePath));
+    if (protectedPath || !force) return protectedPath;
+
+    const untrackedPaths = await listOtherPaths(worktreePath, false);
+    return untrackedPaths.find((relativePath) =>
+      relativePath.endsWith("/") && !isRebuildablePath(worktreePath, relativePath)
+    );
   },
   async hasInitializedSubmodules(worktreePath) {
     // A linked worktree keeps its submodules' repositories, with their local branches and commits, under its own

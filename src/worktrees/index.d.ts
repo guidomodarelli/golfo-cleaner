@@ -17,7 +17,8 @@ export type RefusalReason =
   | "uncommitted-changes"
   | "status-unknown"
   | "missing-directory"
-  | "contains-submodules";
+  | "contains-submodules"
+  | "protected-local-path";
 
 /** Whether a worktree may be removed, and why not otherwise. */
 export type WorktreeRemovalDecision =
@@ -36,6 +37,8 @@ export interface WorktreeRemovalInput {
   hasUncommittedChanges: boolean | null;
   /** `null` when it could not be read. */
   hasInitializedSubmodules: boolean | null;
+  /** First protected local path, or `null` when inspection was unavailable or failed. */
+  protectedLocalPath?: string | null;
   currentDirectory: string;
   force: boolean;
   platform: string;
@@ -48,6 +51,8 @@ export interface WorktreeSystem {
   listFolderEntries(folderPath: string): string[];
   listWorktrees(folderPath: string): Promise<WorktreeEntry[]>;
   hasUncommittedChanges(worktreePath: string): Promise<boolean>;
+  /** First protected local path, if any. Required for a custom adapter to remove linked worktrees. */
+  findProtectedLocalPath?(worktreePath: string, force: boolean): Promise<string | undefined>;
   hasInitializedSubmodules(worktreePath: string): Promise<boolean>;
   removeFolder(folderPath: string): void;
   pruneWorktrees(mainWorktreePath: string): Promise<void>;
@@ -86,6 +91,7 @@ export declare const REFUSAL_REASONS: {
   LOCKED: "locked";
   CONTAINS_CURRENT_DIRECTORY: "contains-current-directory";
   UNCOMMITTED_CHANGES: "uncommitted-changes";
+  PROTECTED_LOCAL_PATH: "protected-local-path";
   STATUS_UNKNOWN: "status-unknown";
   MISSING_DIRECTORY: "missing-directory";
   CONTAINS_SUBMODULES: "contains-submodules";

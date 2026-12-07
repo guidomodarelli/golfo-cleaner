@@ -1,7 +1,7 @@
 /** @module worktrees/remove-worktrees Removes git worktrees whose `git worktree remove` fails on long paths. */
 import process from "node:process";
 import { REFUSAL_REASONS, WORKTREES_LOG_PREFIX } from "./constants.js";
-import { decideWorktreeRemoval } from "./decide-worktree-removal.js";
+import { decideWorktreeRemoval, toComparablePath } from "./decide-worktree-removal.js";
 import { gitWorktreeSystem } from "./git-worktree-system.js";
 
 /** @typedef {import("./git-worktree-system.js").WorktreeSystem} WorktreeSystem */
@@ -34,7 +34,7 @@ const REFUSAL_EXPLANATIONS = {
   [REFUSAL_REASONS.LOCKED]: "is locked; run `git worktree unlock` first",
   [REFUSAL_REASONS.CONTAINS_CURRENT_DIRECTORY]: "contains the current directory; run the cleanup from elsewhere",
   [REFUSAL_REASONS.UNCOMMITTED_CHANGES]: "has uncommitted changes; commit them or pass --force to discard them",
-  [REFUSAL_REASONS.STATUS_UNKNOWN]: "has a status git could not read; pass --force to remove it anyway",
+  [REFUSAL_REASONS.STATUS_UNKNOWN]: "has a status git could not verify; check that git can read the worktree",
   [REFUSAL_REASONS.CONTAINS_SUBMODULES]:
     "has initialized submodules, whose local commits would be lost; remove it with git after handling them",
   [REFUSAL_REASONS.MISSING_DIRECTORY]: "does not exist; run `git worktree prune` in the repository to drop its record",
@@ -64,7 +64,8 @@ function isBusyFolderError(error) {
  * Removes linked git worktrees: deletes each folder with `fs.rmSync`, which survives Windows' long paths inside
  * `node_modules`, then lets git drop the record with `git worktree prune`. The branch and its commits stay. Guards
  * keep the main worktree, locked worktrees, the current directory and, unless `force`, worktrees with uncommitted
- * changes. Never throws: refusals and failures are reported through `warn` and in the result.
+ * changes. Ignored paths outside the rebuildable root directories are protected even with `force`. Refusals and
+ * failures are reported through `warn` and in the result.
  * @param {WorktreeRemovalOptions} options - Worktrees to remove and how.
  * @returns {Promise<WorktreeRemovalResult>} What was removed, kept and failed.
  */
@@ -92,6 +93,8 @@ export async function removeWorktrees({
     let hasUncommittedChanges = null;
     /** @type {boolean | null} */
     let hasInitializedSubmodules = null;
+    /** @type {string | null | undefined} */
+    let protectedLocalPath;
     /** @type {string[] | null} */
     let folderEntries = null;
     if (targetExists) {
@@ -125,6 +128,18 @@ export async function removeWorktrees({
       }
     }
 
+    const comparableTargetPath = toComparablePath(targetPath, platform);
+    if (worktrees.some((worktree) => !worktree.isMain && toComparablePath(worktree.path, platform) === comparableTargetPath)) {
+      try {
+        protectedLocalPath = system.findProtectedLocalPath
+          ? await system.findProtectedLocalPath(targetPath, force)
+          : null;
+      } catch {
+        // If Git cannot list ignored paths, the cleanup cannot tell whether it would lose local files.
+        protectedLocalPath = null;
+      }
+    }
+
     const decision = decideWorktreeRemoval({
       targetPath,
       targetExists,
@@ -132,13 +147,24 @@ export async function removeWorktrees({
       worktrees,
       hasUncommittedChanges,
       hasInitializedSubmodules,
+      protectedLocalPath,
       currentDirectory: system.toCanonicalPath(currentDirectory),
       force,
       platform,
     });
     if (decision.action === "refuse") {
       result.refused.push({ path: targetPath, reason: decision.reason });
-      warn(`${WORKTREES_LOG_PREFIX} Kept ${targetPath}: it ${REFUSAL_EXPLANATIONS[decision.reason]}.`);
+      let explanation;
+      if (decision.reason === REFUSAL_REASONS.PROTECTED_LOCAL_PATH) {
+        explanation = `has a protected local path ${JSON.stringify(protectedLocalPath)}; move it out of the worktree before retrying`;
+      } else if (decision.reason === REFUSAL_REASONS.STATUS_UNKNOWN && protectedLocalPath === null) {
+        explanation = system.findProtectedLocalPath
+          ? "could not verify ignored paths with git ls-files; check repository access and the .gitignore, info/exclude or core.excludesFile rules"
+          : "uses an adapter without findProtectedLocalPath; update the adapter to inspect ignored paths";
+      } else {
+        explanation = REFUSAL_EXPLANATIONS[decision.reason];
+      }
+      warn(`${WORKTREES_LOG_PREFIX} Kept ${targetPath}: it ${explanation}.`);
       continue;
     }
 

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { after, before, describe, it } from "node:test";
 import { promisify } from "node:util";
 import { REFUSAL_REASONS } from "../../src/worktrees/constants.js";
+import { gitWorktreeSystem } from "../../src/worktrees/git-worktree-system.js";
 import { removeWorktrees } from "../../src/worktrees/remove-worktrees.js";
 
 const execFileAsync = promisify(execFile);
@@ -54,6 +55,7 @@ describe("removeWorktrees with real git", () => {
     writeFileSync(path.join(mainPath, ".gitignore"), "node_modules/\n");
     await git(mainPath, ["add", ".gitignore"]);
     await git(mainPath, ["commit", "-m", "initial commit"]);
+    appendFileSync(path.join(mainPath, ".git", "info", "exclude"), "/.env.local\n.next/\n");
   });
 
   after(() => {
@@ -77,6 +79,9 @@ describe("removeWorktrees with real git", () => {
     while (deepFolder.length < LONG_PATH_MIN_LENGTH) deepFolder = path.join(deepFolder, "nested-package-folder");
     mkdirSync(deepFolder, { recursive: true });
     writeFileSync(path.join(deepFolder, "index.js"), "module.exports = {};\n");
+
+    mkdirSync(path.join(worktreePath, ".next"));
+    writeFileSync(path.join(worktreePath, ".next", "cache.txt"), "generated\n");
 
     const output = createOutput();
     const result = await removeWorktrees({ paths: [worktreePath], currentDirectory: fixtureFolder, ...output });
@@ -119,6 +124,157 @@ describe("removeWorktrees with real git", () => {
     });
     assert.deepEqual(forced.removedPaths, [worktreePath]);
     assert.equal(existsSync(worktreePath), false);
+  });
+
+  it("keeps locally ignored files even when removal is forced", async () => {
+    const worktreePath = await addWorktree("feature-local-environment");
+    const localFile = path.join(worktreePath, ".env.local");
+    writeFileSync(localFile, "local settings\n");
+
+    const output = createOutput();
+    const result = await removeWorktrees({
+      paths: [worktreePath],
+      force: true,
+      currentDirectory: fixtureFolder,
+      ...output,
+    });
+
+    assert.deepEqual(result.refused, [{ path: worktreePath, reason: "protected-local-path" }]);
+    assert.deepEqual(result.removedPaths, []);
+    assert.match(output.warnings.join("\n"), /\.env\.local/u);
+    assert.equal(readFileSync(localFile, "utf8"), "local settings\n");
+  });
+
+  it("keeps ignored directories outside the root artifact locations in a dry run", async () => {
+    const worktreePath = await addWorktree("feature-nested-artifact");
+    const nestedFolder = path.join(worktreePath, "project", ".next");
+    mkdirSync(nestedFolder, { recursive: true });
+    writeFileSync(path.join(nestedFolder, "personal.txt"), "local data\n");
+
+    const result = await removeWorktrees({
+      paths: [worktreePath],
+      dryRun: true,
+      currentDirectory: fixtureFolder,
+      ...createOutput(),
+    });
+
+    assert.deepEqual(result.refused, [{ path: worktreePath, reason: "protected-local-path" }]);
+    assert.deepEqual(result.removedPaths, []);
+  });
+
+  it("keeps a worktree if the adapter cannot inspect ignored files", async () => {
+    const worktreePath = await addWorktree("feature-older-adapter");
+    const localFile = path.join(worktreePath, ".env.local");
+    writeFileSync(localFile, "local settings\n");
+    const { findProtectedLocalPath, ...legacySystem } = gitWorktreeSystem;
+    const output = createOutput();
+
+    const result = await removeWorktrees({
+      paths: [worktreePath],
+      currentDirectory: fixtureFolder,
+      system: legacySystem,
+      ...output,
+    });
+
+    assert.deepEqual(result.refused, [{ path: worktreePath, reason: "status-unknown" }]);
+    assert.match(output.warnings.join("\n"), /findProtectedLocalPath/u);
+    assert.equal(existsSync(localFile), true);
+  });
+
+  it("keeps ignored files when git cannot read the exclude file", {
+    skip: (process.platform === "win32" || process.getuid?.() === 0) && "requires Unix file permissions",
+  }, async () => {
+    const worktreePath = await addWorktree("feature-unreadable-exclude");
+    const localFile = path.join(worktreePath, ".env.local");
+    const excludeFile = path.join(mainPath, ".git", "info", "exclude");
+    writeFileSync(localFile, "local settings\n");
+    chmodSync(excludeFile, 0o000);
+    const output = createOutput();
+
+    try {
+      const result = await removeWorktrees({
+        paths: [worktreePath],
+        force: true,
+        currentDirectory: fixtureFolder,
+        ...output,
+      });
+
+      assert.deepEqual(result.refused, [{ path: worktreePath, reason: "status-unknown" }]);
+      assert.match(output.warnings.join("\n"), /git ls-files.*exclude/u);
+      assert.equal(existsSync(localFile), true);
+    } finally {
+      chmodSync(excludeFile, 0o644);
+    }
+  });
+
+  it("permits ignored descendants of a rebuildable root directory", async () => {
+    const worktreePath = await addWorktree("feature-root-artifact-pattern");
+    const artifactFolder = path.join(worktreePath, ".next", "cache");
+    // The override means Git reports .next/cache/ rather than .next/.
+    appendFileSync(path.join(mainPath, ".git", "info", "exclude"), "!/.next/\n/.next/*\n");
+    mkdirSync(artifactFolder, { recursive: true });
+    writeFileSync(path.join(artifactFolder, "page.bin"), "generated\n");
+
+    const result = await removeWorktrees({ paths: [worktreePath], currentDirectory: fixtureFolder, ...createOutput() });
+
+    assert.deepEqual(result.removedPaths, [worktreePath]);
+    assert.equal(existsSync(worktreePath), false);
+  });
+
+  it("protects separate directories with similar artifact names even if Git ignores case", async (testContext) => {
+    const worktreePath = await addWorktree("feature-artifact-casing");
+    const rebuildableFolder = path.join(worktreePath, "node_modules");
+    const differentFolder = path.join(worktreePath, "NODE_MODULES");
+    mkdirSync(rebuildableFolder);
+    if (existsSync(differentFolder)) {
+      testContext.skip("requires a case-sensitive filesystem");
+      return;
+    }
+    await git(worktreePath, ["config", "core.ignoreCase", "true"]);
+    mkdirSync(differentFolder);
+    const localFile = path.join(differentFolder, "local.txt");
+    writeFileSync(localFile, "local data\n");
+
+    const result = await removeWorktrees({ paths: [worktreePath], currentDirectory: fixtureFolder, ...createOutput() });
+
+    assert.deepEqual(result.refused, [{ path: worktreePath, reason: "protected-local-path" }]);
+    assert.equal(existsSync(localFile), true);
+  });
+
+  it("permits an artifact directory's alternate casing on a case-insensitive filesystem", async (testContext) => {
+    const worktreePath = await addWorktree("feature-artifact-alias");
+    const artifactFolder = path.join(worktreePath, "NODE_MODULES");
+    mkdirSync(artifactFolder);
+    if (!existsSync(path.join(worktreePath, "node_modules"))) {
+      testContext.skip("requires a case-insensitive filesystem");
+      return;
+    }
+    writeFileSync(path.join(artifactFolder, "generated.js"), "generated\n");
+
+    const result = await removeWorktrees({ paths: [worktreePath], currentDirectory: fixtureFolder, ...createOutput() });
+
+    assert.deepEqual(result.removedPaths, [worktreePath]);
+    assert.equal(existsSync(worktreePath), false);
+  });
+
+  it("keeps a nested Git repository with otherwise hidden ignored data even with force", async () => {
+    const worktreePath = await addWorktree("feature-nested-repository");
+    const nestedPath = path.join(worktreePath, "folder", "nested");
+    mkdirSync(nestedPath, { recursive: true });
+    await git(nestedPath, ["init"]);
+    appendFileSync(path.join(mainPath, ".git", "info", "exclude"), "*.env\n");
+    const localFile = path.join(nestedPath, "local.env");
+    writeFileSync(localFile, "local data\n");
+
+    const result = await removeWorktrees({
+      paths: [worktreePath],
+      force: true,
+      currentDirectory: fixtureFolder,
+      ...createOutput(),
+    });
+
+    assert.deepEqual(result.refused, [{ path: worktreePath, reason: "protected-local-path" }]);
+    assert.equal(existsSync(localFile), true);
   });
 
   it("keeps a locked worktree and the main worktree", async () => {

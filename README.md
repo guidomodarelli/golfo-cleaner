@@ -108,6 +108,7 @@ Nunca borra, ni con `--force`:
 - Un worktree bloqueado con `git worktree lock`.
 - La carpeta actual ni una que la contenga.
 - Una carpeta que no es un worktree y tiene algo más que `node_modules` (o está vacía, o no se puede leer).
+- Un worktree con repositorios Git anidados, archivos o directorios ignorados por Git, salvo las carpetas regenerables `node_modules/` y `.next/` en su raíz. Si encuentra un archivo local como `.env.local`, muestra su ruta para que puedas moverlo antes de reintentar. También conserva el worktree si no puede comprobar qué rutas están ignoradas. Los adaptadores personalizados de `WorktreeSystem` deben implementar `findProtectedLocalPath` para que puedan retirar worktrees vinculados.
 
 Con cambios sin commitear, o si `git status` no puede leer el worktree, lo conserva salvo con `--force`. Si un proceso mantiene un archivo abierto (`EBUSY`/`EPERM`), avisa y sugiere `cleaner playwright` cuando el culpable es un WebKit huérfano.
 
@@ -116,7 +117,7 @@ Con cambios sin commitear, o si `git status` no puede leer el worktree, lo conse
 ```bash
 pnpm exec cleaner worktrees ../app-feature --dry-run   # muestra qué borraría
 pnpm exec cleaner worktrees ../app-feature ../app-fix  # los borra
-pnpm exec cleaner worktrees ../app-wip --force         # descarta cambios sin commitear
+pnpm exec cleaner worktrees ../app-wip --force         # descarta cambios sin commitear si supera las demás protecciones
 ```
 
 ### Desde código
@@ -138,7 +139,9 @@ Los agentes abren un worktree por tarea y lo dejan ahí cuando la tarea termina:
 
 ### Cuándo un worktree terminó
 
-Desde cualquier carpeta del repositorio, primero corre `git fetch --prune origin` (si falla, avisa y decide con lo que ya tiene) y después revisa cada worktree vinculado. Lo da por terminado cuando:
+Desde cualquier carpeta del repositorio, revisa cada worktree vinculado. Al ejecutar la limpieza, primero actualiza las referencias de seguimiento con `git fetch --prune origin`. Si falla, avisa y usa las referencias locales. Con `--dry-run` usa esas referencias directamente, sin actualizarlas ni podarlas. La consulta de PR a GitHub se hace en ambos modos si `gh` está disponible.
+
+Da un worktree por terminado cuando:
 
 - sus commits propios ya están en la rama por defecto del remoto (`origin/HEAD`, o si no `origin/main` u `origin/master`), lo que cubre un merge y un push directo; o
 - el PR más reciente de su rama, que consulta con `gh pr list`, se mergeó o se cerró, y el HEAD del worktree es el último commit del PR o uno anterior, así que todo su trabajo está en el PR.
@@ -152,7 +155,7 @@ Lo conserva cuando:
 - tiene commits que no están ni en la rama por defecto ni en un PR terminado;
 - no se pudo averiguar algo de lo anterior.
 
-Los terminados pasan por las mismas protecciones de `cleaner worktrees`: uno con cambios sin commitear (incluidos archivos sin seguimiento), con submódulos o que contiene la carpeta actual se conserva. **La rama y sus commits quedan**. No existe `--force` para esta limpieza.
+Los terminados pasan por las mismas protecciones de `cleaner worktrees`: uno con cambios sin commitear, archivos ignorados protegidos, submódulos o que contiene la carpeta actual se conserva. **La rama y sus commits quedan**. No existe `--force` para esta limpieza.
 
 Un registro cuya carpeta ya no existe (`prunable` en `git worktree list`) no se evalúa: lo informa y sugiere `git worktree prune`.
 
