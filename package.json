@@ -1,6 +1,6 @@
 {
   "name": "@golfo/cleaner",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Limpiezas del entorno de desarrollo: procesos huérfanos de WebKit de Playwright en Windows y worktrees de git con rutas largas.",
   "type": "module",
   "license": "MIT",

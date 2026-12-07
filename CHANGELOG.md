@@ -4,6 +4,8 @@ Todos los cambios relevantes de `@golfo/cleaner` se documentan en este archivo, 
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-07
+
 ### Fixed
 
 - La limpieza conserva los worktrees que contienen archivos ignorados, como `.env.local`, o repositorios Git anidados, incluso con `--force`. Las carpetas regenerables `node_modules/` y `.next/` en la raíz se pueden retirar.
